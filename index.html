@@ -1,0 +1,1325 @@
+<script>
+        // =========================================================================
+        // 0. KONFIGURASI SUPABASE (GANTI DENGAN URL & ANON KEY PROYEK ANDA)
+        // =========================================================================
+        const SUPABASE_URL = "https://ISI-PROJECT-ID-ANDA.supabase.co";
+        const SUPABASE_ANON_KEY = "ISI-ANON-PUBLIC-KEY-ANDA";
+        const STORAGE_BUCKET = "dokumen-pp";
+
+        const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // =========================================================================
+        // 1. DEFINISI 8 TAHAPAN PROSES RESMI DITJEN PP
+        // =========================================================================
+        const STAGES = [
+            { id: 1, name: "Disposisi Pimpinan ke Penerjemah", shortName: "Disposisi Pimpinan ke Penerjemah", badgeClass: "bg-slate-100 text-slate-800 border-slate-300", barColor: "bg-slate-600", icon: "fa-share-from-square" },
+            { id: 2, name: "Proses Penyuntingan", shortName: "Proses Penyuntingan", badgeClass: "bg-sky-100 text-sky-800 border-sky-300", barColor: "bg-sky-600", icon: "fa-pen-nib" },
+            { id: 3, name: "Rapat Pembahasan", shortName: "Rapat Pembahasan", badgeClass: "bg-indigo-100 text-indigo-800 border-indigo-300", barColor: "bg-indigo-600", icon: "fa-users-rectangle" },
+            { id: 4, name: "Selesai Pembahasan", shortName: "Selesai Pembahasan", badgeClass: "bg-violet-100 text-violet-800 border-violet-300", barColor: "bg-violet-600", icon: "fa-clipboard-check" },
+            { id: 5, name: "Proses Surat Paraf Dirjen PP", shortName: "Proses Surat Paraf Dirjen PP", badgeClass: "bg-amber-100 text-amber-800 border-amber-300", barColor: "bg-amber-500", icon: "fa-file-pen" },
+            { id: 6, name: "Paraf Pimpinan Eselon II Pemohon", shortName: "Paraf Pimpinan Eselon II Pemohon", badgeClass: "bg-orange-100 text-orange-800 border-orange-300", barColor: "bg-orange-500", icon: "fa-stamp" },
+            { id: 7, name: "Surat Pengajuan Terjemahan Resmi yang ditandatangani Dirjen PP", shortName: "Surat Pengajuan Terjemahan Resmi (TTD Dirjen PP)", badgeClass: "bg-blue-100 text-blue-800 border-blue-300", barColor: "bg-blue-600", icon: "fa-file-signature" },
+            { id: 8, name: "Surat Hasil Terjemahan Resmi dari Dirjen PP", shortName: "Surat Hasil Terjemahan Resmi Dirjen PP (Selesai)", badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-300", barColor: "bg-emerald-600", icon: "fa-circle-check" }
+        ];
+
+        // =========================================================================
+        // 2. SUPABASE STORAGE UNTUK UNGGAH, PRATINJAU & UNDUH FILE (.DOCX & .PDF)
+        // =========================================================================
+        async function uploadFileToSupabase(file, fileId) {
+            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+            const filePath = `${fileId}_${safeName}`;
+            const { error } = await supabaseClient.storage
+                .from(STORAGE_BUCKET)
+                .upload(filePath, file, { upsert: true });
+
+            if (error) throw error;
+
+            const { data: pubData } = supabaseClient.storage
+                .from(STORAGE_BUCKET)
+                .getPublicUrl(filePath);
+
+            return {
+                id: fileId,
+                path: filePath,
+                url: pubData.publicUrl,
+                name: file.name,
+                size: file.size
+            };
+        }
+
+        async function deleteFileFromSupabase(fileMeta) {
+            if (!fileMeta || !fileMeta.path) return;
+            try {
+                await supabaseClient.storage.from(STORAGE_BUCKET).remove([fileMeta.path]);
+            } catch (e) {
+                console.warn("Gagal menghapus file dari Supabase Storage:", e);
+            }
+        }
+
+        function isValidWordOrPdf(file) {
+            if (!file) return false;
+            const name = file.name.toLowerCase();
+            return name.endsWith(".pdf") || name.endsWith(".doc") || name.endsWith(".docx");
+        }
+
+        function formatFileSize(bytes) {
+            if (!bytes || bytes <= 0) return "0 KB";
+            if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+            return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+        }
+
+        function findFileMetaById(fileId) {
+            for (const req of requests) {
+                if (req.stageFiles) {
+                    for (let s = 1; s <= 8; s++) {
+                        const found = (req.stageFiles[s] || []).find(f => f.id === fileId);
+                        if (found) return found;
+                    }
+                }
+            }
+            for (const kin of kinerjaList) {
+                const found = (kin.files || []).find(f => f.id === fileId);
+                if (found) return found;
+            }
+            const t1 = tempFormFiles.find(f => f.id === fileId);
+            if (t1) return t1;
+            const t2 = tempKinerjaFiles.find(f => f.id === fileId);
+            if (t2) return t2;
+            return null;
+        }
+
+        function getFileBadgeHtml(fileMeta, deleteCallbackStr) {
+            const isPdf = fileMeta.name.toLowerCase().endsWith(".pdf");
+            const iconClass = isPdf ? "fa-file-pdf text-rose-600" : "fa-file-word text-blue-600";
+            return `
+                <div class="flex items-center justify-between gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <i class="fa-solid ${iconClass} shrink-0"></i>
+                        <span class="font-medium text-slate-800 truncate" title="${escapeHTML(fileMeta.name)}">${escapeHTML(fileMeta.name)}</span>
+                        <span class="text-[10px] text-slate-400 shrink-0">(${formatFileSize(fileMeta.size)})</span>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" onclick="previewFile('${fileMeta.id}')" class="p-1 rounded hover:bg-blue-50 text-gov-navy" title="Pratinjau Dokumen">
+                            <i class="fa-solid fa-eye"></i>
+                        </button>
+                        <button type="button" onclick="downloadFile('${fileMeta.id}')" class="p-1 rounded hover:bg-emerald-50 text-emerald-700" title="Unduh Dokumen">
+                            <i class="fa-solid fa-download"></i>
+                        </button>
+                        ${deleteCallbackStr ? `<button type="button" onclick="${deleteCallbackStr}" class="p-1 rounded hover:bg-red-50 text-red-600" title="Hapus Dokumen"><i class="fa-solid fa-xmark"></i></button>` : ""}
+                    </div>
+                </div>
+            `;
+        }
+
+        function previewFile(fileId) {
+            const record = findFileMetaById(fileId);
+            if (!record || !record.url) {
+                showToast("Berkas tidak ditemukan di server.", "error");
+                return;
+            }
+
+            const isPdf = record.name.toLowerCase().endsWith(".pdf");
+            document.getElementById("preview-file-name").textContent = record.name;
+            document.getElementById("preview-file-meta").textContent = `${isPdf ? "Dokumen PDF" : "Dokumen Microsoft Word"} • ${formatFileSize(record.size)}`;
+            document.getElementById("preview-file-icon").className = isPdf
+                ? "fa-solid fa-file-pdf text-rose-400 text-lg shrink-0"
+                : "fa-solid fa-file-word text-sky-300 text-lg shrink-0";
+
+            const dlBtn = document.getElementById("preview-download-btn");
+            dlBtn.onclick = () => downloadFile(fileId);
+
+            const bodyEl = document.getElementById("preview-body");
+            if (isPdf) {
+                bodyEl.innerHTML = `<iframe src="${record.url}" class="w-full h-[72vh] border-0" title="${escapeHTML(record.name)}"></iframe>`;
+            } else {
+                bodyEl.innerHTML = `
+                    <div class="p-8 text-center max-w-md space-y-3">
+                        <div class="w-16 h-16 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center mx-auto">
+                            <i class="fa-solid fa-file-word text-3xl"></i>
+                        </div>
+                        <h4 class="text-base font-bold text-slate-900">${escapeHTML(record.name)}</h4>
+                        <p class="text-xs text-slate-600 leading-relaxed">
+                            Pratinjau langsung tersedia untuk format <strong>.pdf</strong>. Untuk berkas Microsoft Word (<strong>.doc / .docx</strong>), klik tombol <strong>Unduh Berkas</strong> di atas.
+                        </p>
+                        <button type="button" onclick="downloadFile('${fileId}')" class="px-4 py-2 text-xs font-semibold bg-gov-navy hover:bg-blue-800 text-white rounded-lg shadow-sm transition inline-flex items-center gap-1.5">
+                            <i class="fa-solid fa-download"></i>
+                            <span>Unduh File Word (${formatFileSize(record.size)})</span>
+                        </button>
+                    </div>
+                `;
+            }
+            openModal("modal-preview");
+        }
+
+        function closePreviewModal() {
+            document.getElementById("preview-body").innerHTML = "";
+            closeModal("modal-preview");
+        }
+
+        async function downloadFile(fileId) {
+            const record = findFileMetaById(fileId);
+            if (!record || !record.url) {
+                showToast("Berkas tidak ditemukan.", "error");
+                return;
+            }
+            try {
+                const res = await fetch(record.url);
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = record.name;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+            } catch (e) {
+                window.open(record.url, "_blank");
+            }
+        }
+
+        // =========================================================================
+        // 3. STATE MANAGEMENT & SINKRONISASI DATABASE SUPABASE
+        // =========================================================================
+        let requests = [];
+        let kinerjaList = [];
+        let activeDetailId = null;
+        let tempFormFiles = [];
+        let tempKinerjaFiles = [];
+        let profileSaveTimer = null;
+
+        function mapRowToRequest(row) {
+            return {
+                id: row.id,
+                dateReceived: row.date_received,
+                regulationType: row.regulation_type,
+                regulationTitle: row.regulation_title,
+                agency: row.agency,
+                incomingLetter: row.incoming_letter || "",
+                pic: row.pic,
+                currentStage: row.current_stage || 1,
+                notes: row.notes || "",
+                history: row.history || {},
+                stageFiles: row.stage_files || {},
+                docs: row.docs || {
+                    stage6Paraf: { number: "", file: "" },
+                    stage7Pengajuan: { number: "", file: "" },
+                    stage8HasilResmi: { number: "", file: "" }
+                }
+            };
+        }
+
+        function mapRequestToRow(item) {
+            return {
+                id: item.id,
+                date_received: item.dateReceived,
+                regulation_type: item.regulationType,
+                regulation_title: item.regulationTitle,
+                agency: item.agency,
+                incoming_letter: item.incomingLetter || "",
+                pic: item.pic,
+                current_stage: item.currentStage,
+                notes: item.notes || "",
+                history: item.history || {},
+                stage_files: item.stageFiles || {},
+                docs: item.docs || {}
+            };
+        }
+
+        function mapRowToKinerja(row) {
+            return {
+                id: row.id,
+                date: row.date,
+                time: row.time || "",
+                linkedRegId: row.linked_reg_id || "",
+                linkedRegTitle: row.linked_reg_title || "",
+                activity: row.activity,
+                output: row.output,
+                status: row.status,
+                notes: row.notes || "",
+                files: Array.isArray(row.files) ? row.files : []
+            };
+        }
+
+        function mapKinerjaToRow(item) {
+            return {
+                id: item.id,
+                date: item.date,
+                time: item.time || "",
+                linked_reg_id: item.linkedRegId || "",
+                linked_reg_title: item.linkedRegTitle || "",
+                activity: item.activity,
+                output: item.output,
+                status: item.status,
+                notes: item.notes || "",
+                files: item.files || []
+            };
+        }
+
+        async function loadData() {
+            try {
+                const { data: reqRows, error: reqErr } = await supabaseClient
+                    .from("requests")
+                    .select("*")
+                    .order("created_at", { ascending: false });
+                if (reqErr) throw reqErr;
+                requests = (reqRows || []).map(mapRowToRequest);
+            } catch (e) {
+                console.error("Gagal memuat data monitoring dari Supabase:", e);
+                showToast("Gagal terhubung ke database Supabase. Periksa URL/API Key.", "error");
+            }
+
+            try {
+                const { data: kinRows, error: kinErr } = await supabaseClient
+                    .from("kinerja_list")
+                    .select("*")
+                    .order("date", { ascending: false });
+                if (kinErr) throw kinErr;
+                kinerjaList = (kinRows || []).map(mapRowToKinerja);
+            } catch (e) {
+                console.error("Gagal memuat data kinerja:", e);
+            }
+
+            await loadProfile();
+        }
+
+        async function upsertRequestToDB(item) {
+            const { error } = await supabaseClient
+                .from("requests")
+                .upsert(mapRequestToRow(item));
+            if (error) {
+                console.error("Gagal menyimpan permohonan:", error);
+                showToast("Gagal menyimpan ke database: " + error.message, "error");
+                throw error;
+            }
+        }
+
+        async function upsertKinerjaToDB(item) {
+            const { error } = await supabaseClient
+                .from("kinerja_list")
+                .upsert(mapKinerjaToRow(item));
+            if (error) {
+                console.error("Gagal menyimpan kinerja:", error);
+                showToast("Gagal menyimpan kinerja: " + error.message, "error");
+                throw error;
+            }
+        }
+
+        async function loadProfile() {
+            try {
+                const { data, error } = await supabaseClient
+                    .from("user_profile")
+                    .select("*")
+                    .eq("id", "default_profile")
+                    .maybeSingle();
+                if (!error && data) {
+                    if (document.getElementById("profile-nama")) document.getElementById("profile-nama").value = data.nama || "";
+                    if (document.getElementById("profile-nip")) document.getElementById("profile-nip").value = data.nip || "";
+                    if (document.getElementById("profile-jabatan")) document.getElementById("profile-jabatan").value = data.jabatan || "";
+                    if (document.getElementById("profile-unit")) document.getElementById("profile-unit").value = data.unit || "Direktorat Jenderal Peraturan Perundang-undangan";
+                    if (document.getElementById("profile-atasan-nama")) document.getElementById("profile-atasan-nama").value = data.atasan_nama || "";
+                    if (document.getElementById("profile-atasan-nip")) document.getElementById("profile-atasan-nip").value = data.atasan_nip || "";
+                }
+            } catch (e) {
+                console.error("Gagal memuat profil pegawai:", e);
+            }
+        }
+
+        function saveProfile() {
+            clearTimeout(profileSaveTimer);
+            profileSaveTimer = setTimeout(async () => {
+                const payload = {
+                    id: "default_profile",
+                    nama: (document.getElementById("profile-nama")?.value || "").trim(),
+                    nip: (document.getElementById("profile-nip")?.value || "").trim(),
+                    jabatan: (document.getElementById("profile-jabatan")?.value || "").trim(),
+                    unit: (document.getElementById("profile-unit")?.value || "").trim(),
+                    atasan_nama: (document.getElementById("profile-atasan-nama")?.value || "").trim(),
+                    atasan_nip: (document.getElementById("profile-atasan-nip")?.value || "").trim()
+                };
+                try {
+                    await supabaseClient.from("user_profile").upsert(payload);
+                } catch (e) {
+                    console.error("Gagal menyimpan profil ke Supabase:", e);
+                }
+            }, 600);
+        }
+
+        function switchMainTab(tabName) {
+            const viewMon = document.getElementById("view-monitoring");
+            const viewKin = document.getElementById("view-kinerja");
+            const btnMon = document.getElementById("tab-btn-monitoring");
+            const btnKin = document.getElementById("tab-btn-kinerja");
+            const badgeMon = document.getElementById("tab-badge-monitoring");
+            const badgeKin = document.getElementById("tab-badge-kinerja");
+
+            if (tabName === "monitoring") {
+                viewMon.classList.remove("hidden");
+                viewKin.classList.add("hidden");
+                btnMon.className = "px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg bg-slate-50 text-gov-navy border-b-2 border-amber-500 flex items-center gap-2 transition shrink-0";
+                badgeMon.className = "px-2 py-0.5 text-[11px] font-bold rounded-full bg-blue-100 text-gov-navy";
+                btnKin.className = "px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg text-blue-100 hover:text-white hover:bg-white/10 flex items-center gap-2 transition shrink-0";
+                badgeKin.className = "px-2 py-0.5 text-[11px] font-bold rounded-full bg-white/15 text-white";
+            } else {
+                viewMon.classList.add("hidden");
+                viewKin.classList.remove("hidden");
+                btnKin.className = "px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg bg-slate-50 text-gov-navy border-b-2 border-amber-500 flex items-center gap-2 transition shrink-0";
+                badgeKin.className = "px-2 py-0.5 text-[11px] font-bold rounded-full bg-blue-100 text-gov-navy";
+                btnMon.className = "px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg text-blue-100 hover:text-white hover:bg-white/10 flex items-center gap-2 transition shrink-0";
+                badgeMon.className = "px-2 py-0.5 text-[11px] font-bold rounded-full bg-white/15 text-white";
+                refreshKinerjaAll();
+            }
+        }
+
+        // =========================================================================
+        // 4. HELPER TANGGAL, FORMATTER & RENDERING MONITORING
+        // =========================================================================
+        const RAPAT_PEMBAHASAN_STAGES = [
+            "Belum Rapat Pembahasan", "Rapat Pembahasan Ke-1", "Rapat Pembahasan Ke-2",
+            "Rapat Pembahasan Ke-3", "Rapat Pembahasan Ke-4", "Rapat Pembahasan Ke-5",
+            "Rapat Pembahasan Ke-6", "Rapat Pembahasan Lanjutan (> Ke-6)", "Selesai Pembahasan"
+        ];
+
+        function normalizeRapatStatus(rawStatus) {
+            if (!rawStatus) return "Belum Rapat Pembahasan";
+            if (rawStatus === "Rencana") return "Belum Rapat Pembahasan";
+            if (rawStatus === "Sedang Dikerjakan") return "Rapat Pembahasan Ke-1";
+            if (rawStatus === "Selesai") return "Selesai Pembahasan";
+            return rawStatus;
+        }
+
+        function formatDateIndo(dateStr) {
+            if (!dateStr) return "-";
+            const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+            const parts = dateStr.split("-");
+            if (parts.length !== 3) return dateStr;
+            return `${parseInt(parts[2], 10)} ${months[parseInt(parts[1], 10) - 1] || parts[1]} ${parts[0]}`;
+        }
+
+        function formatTanggalDenganHari(dateStr) {
+            if (!dateStr) return "-";
+            const parts = dateStr.split("-");
+            if (parts.length !== 3) return dateStr;
+            const localDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0);
+            return localDate.toLocaleDateString("id-ID", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
+        }
+
+        function getTodayISO() {
+            const now = new Date();
+            return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        }
+
+        function escapeHTML(str) {
+            if (!str) return "";
+            return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        }
+
+        function countAllRequestFiles(item) {
+            if (!item || !item.stageFiles) return 0;
+            let count = 0;
+            for (let s = 1; s <= 8; s++) {
+                if (Array.isArray(item.stageFiles[s])) count += item.stageFiles[s].length;
+            }
+            return count;
+        }
+
+        function updateKPIs() {
+            document.getElementById("kpi-total").textContent = requests.length;
+            document.getElementById("kpi-translation").textContent = requests.filter(r => r.currentStage >= 1 && r.currentStage <= 2).length;
+            document.getElementById("kpi-review").textContent = requests.filter(r => r.currentStage >= 3 && r.currentStage <= 7).length;
+            document.getElementById("kpi-completed").textContent = requests.filter(r => r.currentStage === 8).length;
+            document.getElementById("tab-badge-monitoring").textContent = requests.length;
+        }
+
+        function populateFilterDropdowns() {
+            const agencySelect = document.getElementById("filter-agency");
+            const yearSelect = document.getElementById("filter-year");
+            const currentAgency = agencySelect.value;
+            const currentYear = yearSelect.value;
+
+            const agencies = [...new Set(requests.map(r => r.agency))].sort();
+            const years = [...new Set(requests.map(r => (r.dateReceived || "").substring(0, 4)).filter(Boolean))].sort().reverse();
+
+            agencySelect.innerHTML = `<option value="ALL">Semua Instansi (${agencies.length})</option>` + agencies.map(a => `<option value="${escapeHTML(a)}">${escapeHTML(a)}</option>`).join("");
+            yearSelect.innerHTML = `<option value="ALL">Semua Tahun</option>` + years.map(y => `<option value="${y}">${y}</option>`).join("");
+
+            if (agencies.includes(currentAgency)) agencySelect.value = currentAgency;
+            if (years.includes(currentYear)) yearSelect.value = currentYear;
+        }
+
+        function getFilteredRequests() {
+            const search = document.getElementById("filter-search").value.trim().toLowerCase();
+            const stageFilter = document.getElementById("filter-stage").value;
+            const agencyFilter = document.getElementById("filter-agency").value;
+            const yearFilter = document.getElementById("filter-year").value;
+
+            return requests.filter(item => {
+                if (search) {
+                    const haystack = [item.regulationTitle, item.regulationType, item.agency, item.incomingLetter, item.pic, item.docs?.stage6Paraf?.number, item.docs?.stage7Pengajuan?.number, item.docs?.stage8HasilResmi?.number].join(" ").toLowerCase();
+                    if (!haystack.includes(search)) return false;
+                }
+                if (stageFilter !== "ALL") {
+                    if (stageFilter === "GROUP_TRANSLATION" && (item.currentStage < 1 || item.currentStage > 2)) return false;
+                    else if (stageFilter === "GROUP_REVIEW" && (item.currentStage < 3 || item.currentStage > 7)) return false;
+                    else if (stageFilter !== "GROUP_TRANSLATION" && stageFilter !== "GROUP_REVIEW" && item.currentStage !== parseInt(stageFilter, 10)) return false;
+                }
+                if (agencyFilter !== "ALL" && item.agency !== agencyFilter) return false;
+                if (yearFilter !== "ALL" && !(item.dateReceived || "").startsWith(yearFilter)) return false;
+                return true;
+            });
+        }
+
+        function renderTable() {
+            const filtered = getFilteredRequests();
+            const tbody = document.getElementById("table-body");
+            const emptyState = document.getElementById("empty-state");
+
+            document.getElementById("showing-count").textContent = filtered.length;
+            document.getElementById("total-count").textContent = requests.length;
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = "";
+                emptyState.classList.remove("hidden");
+                const titleEl = document.getElementById("empty-state-title");
+                const descEl = document.getElementById("empty-state-desc");
+                const resetBtn = document.getElementById("btn-empty-reset-filter");
+                if (requests.length === 0) {
+                    titleEl.textContent = "Belum Ada Data Permohonan Penerjemahan";
+                    descEl.textContent = "Daftar monitoring saat ini masih bersih. Silakan tambahkan permohonan penerjemahan peraturan baru.";
+                    resetBtn.classList.add("hidden");
+                } else {
+                    titleEl.textContent = "Tidak Ada Data yang Sesuai Filter";
+                    descEl.textContent = "Tidak ditemukan permohonan yang cocok dengan filter yang dipilih.";
+                    resetBtn.classList.remove("hidden");
+                }
+                return;
+            }
+
+            emptyState.classList.add("hidden");
+            tbody.innerHTML = filtered.map((item, idx) => {
+                const stageObj = STAGES.find(s => s.id === item.currentStage) || STAGES[0];
+                const percent = Math.round((item.currentStage / 8) * 100);
+                const lastUpdateDate = item.history?.[item.currentStage]?.date || item.dateReceived;
+                const totalFiles = countAllRequestFiles(item);
+                const currentStageFiles = item.stageFiles?.[item.currentStage] || [];
+                const d6 = item.docs?.stage6Paraf;
+                const d7 = item.docs?.stage7Pengajuan;
+                const d8 = item.docs?.stage8HasilResmi;
+
+                let docSummaryHtml = `<div class="space-y-1.5 text-[11px]">`;
+                if (totalFiles > 0) {
+                    docSummaryHtml += `<div class="flex items-center justify-between gap-1.5 text-gov-navy bg-blue-50 px-2 py-1 rounded border border-blue-200 font-semibold"><span><i class="fa-solid fa-paperclip mr-1"></i>Total ${totalFiles} Berkas (.docx/.pdf)</span><button onclick="openDetailModal('${item.id}')" class="underline text-[10px] hover:text-blue-900">Lihat</button></div>`;
+                }
+                if (currentStageFiles.length > 0) docSummaryHtml += currentStageFiles.map(f => getFileBadgeHtml(f, "")).join("");
+                if (d6 && (d6.number || d6.file)) docSummaryHtml += `<div class="flex items-start gap-1.5 text-orange-800 bg-orange-50 px-2 py-1 rounded border border-orange-200"><i class="fa-solid fa-stamp mt-0.5 shrink-0"></i><div class="truncate"><span class="font-semibold">Hasil Paraf:</span> ${escapeHTML(d6.number || d6.file)}</div></div>`;
+                if (d7 && (d7.number || d7.file)) docSummaryHtml += `<div class="flex items-start gap-1.5 text-blue-800 bg-blue-50 px-2 py-1 rounded border border-blue-200"><i class="fa-solid fa-file-signature mt-0.5 shrink-0"></i><div class="truncate"><span class="font-semibold">Pengajuan Dirjen:</span> ${escapeHTML(d7.number || d7.file)}</div></div>`;
+                if (d8 && (d8.number || d8.file)) docSummaryHtml += `<div class="flex items-start gap-1.5 text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200"><i class="fa-solid fa-circle-check mt-0.5 shrink-0"></i><div class="truncate"><span class="font-semibold">Hasil Resmi:</span> ${escapeHTML(d8.number || d8.file)}</div></div>`;
+                if (totalFiles === 0 && (!d6 || (!d6.number && !d6.file)) && (!d7 || (!d7.number && !d7.file)) && (!d8 || (!d8.number && !d8.file))) {
+                    docSummaryHtml += `<span class="text-slate-400 italic">Belum ada berkas / surat resmi</span>`;
+                }
+                docSummaryHtml += `</div>`;
+
+                return `
+                    <tr class="hover:bg-blue-50/40 transition group">
+                        <td class="py-3.5 px-4 text-center font-semibold text-slate-500 align-top">${idx + 1}</td>
+                        <td class="py-3.5 px-4 align-top whitespace-nowrap">
+                            <div class="font-semibold text-slate-800 text-xs">${formatDateIndo(item.dateReceived)}</div>
+                            ${item.incomingLetter ? `<div class="text-[11px] text-slate-500 mt-0.5 font-mono">${escapeHTML(item.incomingLetter)}</div>` : ""}
+                        </td>
+                        <td class="py-3.5 px-4 align-top">
+                            <span class="inline-block text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-slate-100 text-slate-700 mb-1">${escapeHTML(item.regulationType)}</span>
+                            <div onclick="openDetailModal('${item.id}')" class="font-semibold text-slate-900 text-xs sm:text-sm leading-snug hover:text-gov-navy cursor-pointer transition">${escapeHTML(item.regulationTitle)}</div>
+                            <div class="text-[11px] text-slate-500 mt-1"><i class="fa-solid fa-user-tie mr-1 text-slate-400"></i>${escapeHTML(item.pic)}</div>
+                        </td>
+                        <td class="py-3.5 px-4 align-top"><div class="font-semibold text-slate-800 text-xs">${escapeHTML(item.agency)}</div></td>
+                        <td class="py-3.5 px-4 align-top">
+                            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${stageObj.badgeClass}">
+                                <i class="fa-solid ${stageObj.icon}"></i>
+                                <span>Tahap ${item.currentStage}/8: ${escapeHTML(stageObj.shortName)}</span>
+                            </div>
+                            <div class="mt-2 flex items-center gap-2">
+                                <div class="flex-1 bg-slate-200 rounded-full h-1.5 overflow-hidden"><div class="${stageObj.barColor} h-1.5 rounded-full" style="width: ${percent}%"></div></div>
+                                <span class="text-[11px] font-bold text-slate-600">${percent}%</span>
+                            </div>
+                            <div class="text-[10px] text-slate-400 mt-1">Update: ${formatDateIndo(lastUpdateDate)}</div>
+                        </td>
+                        <td class="py-3.5 px-4 align-top">${docSummaryHtml}</td>
+                        <td class="py-3.5 px-4 align-top text-center">
+                            <div class="flex items-center justify-center gap-1.5">
+                                <button onclick="openDetailModal('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-gov-navy hover:bg-blue-800 text-white text-xs font-semibold shadow-xs transition flex items-center gap-1" title="Lihat Lini Masa & Update Status"><i class="fa-solid fa-sliders"></i><span>Progres</span></button>
+                                <button onclick="openEditModal('${item.id}')" class="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-700 transition" title="Edit Informasi Dasar"><i class="fa-solid fa-pen"></i></button>
+                                <button onclick="confirmDelete('${item.id}')" class="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-slate-600 hover:text-red-600 transition" title="Hapus Permohonan"><i class="fa-solid fa-trash-can"></i></button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join("");
+        }
+
+        function refreshAll() {
+            updateKPIs();
+            populateFilterDropdowns();
+            renderTable();
+            document.getElementById("tab-badge-kinerja").textContent = kinerjaList.length;
+        }
+
+        // =========================================================================
+        // 5. FILTERING & MODAL TAMBAH / EDIT PERMOHONAN
+        // =========================================================================
+        function applyFilters() { renderTable(); }
+        function quickFilter(mode) {
+            const stageSelect = document.getElementById("filter-stage");
+            stageSelect.value = mode === "ALL" ? "ALL" : mode === "TRANSLATION" ? "GROUP_TRANSLATION" : mode === "REVIEW_PARAF" ? "GROUP_REVIEW" : "8";
+            applyFilters();
+        }
+        function resetFilters() {
+            document.getElementById("filter-search").value = "";
+            document.getElementById("filter-stage").value = "ALL";
+            document.getElementById("filter-agency").value = "ALL";
+            document.getElementById("filter-year").value = "ALL";
+            applyFilters();
+        }
+        function openModal(id) { const el = document.getElementById(id); el.classList.remove("hidden"); el.classList.add("flex"); }
+        function closeModal(id) { const el = document.getElementById(id); el.classList.add("hidden"); el.classList.remove("flex"); }
+
+        function renderFormInitialFiles() {
+            const listEl = document.getElementById("form-initial-files-list");
+            const counterEl = document.getElementById("form-files-counter");
+            const uploadWrap = document.getElementById("form-initial-upload-wrap");
+            counterEl.textContent = `${tempFormFiles.length}/2 File`;
+            uploadWrap.classList.toggle("hidden", tempFormFiles.length >= 2);
+            listEl.innerHTML = tempFormFiles.length === 0
+                ? `<p class="text-[11px] text-slate-400 italic">Belum ada file dilampirkan untuk tahap ini.</p>`
+                : tempFormFiles.map((f, idx) => getFileBadgeHtml(f, `removeFormInitialFile(${idx})`)).join("");
+        }
+
+        async function handleFormInitialFileUpload(inputEl) {
+            const files = Array.from(inputEl.files || []);
+            for (const file of files) {
+                if (tempFormFiles.length >= 2) { showToast("Maksimal 2 file per tahapan.", "error"); break; }
+                if (!isValidWordOrPdf(file)) { showToast(`Format "${file.name}" ditolak.`, "error"); continue; }
+                const fileId = `FILE-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                try {
+                    showToast(`Mengunggah "${file.name}"...`, "info");
+                    const uploaded = await uploadFileToSupabase(file, fileId);
+                    tempFormFiles.push(uploaded);
+                } catch (e) {
+                    showToast(`Gagal mengunggah "${file.name}".`, "error");
+                }
+            }
+            inputEl.value = "";
+            renderFormInitialFiles();
+        }
+
+        async function removeFormInitialFile(index) {
+            const target = tempFormFiles[index];
+            if (target) {
+                await deleteFileFromSupabase(target);
+                tempFormFiles.splice(index, 1);
+                renderFormInitialFiles();
+                showToast("Berkas dihapus.", "info");
+            }
+        }
+
+        function openAddModal() {
+            document.getElementById("modal-form-title").textContent = "Tambah Permohonan Penerjemahan Baru";
+            document.getElementById("form-id").value = "";
+            document.getElementById("form-date").value = getTodayISO();
+            document.getElementById("form-type").value = "Peraturan Pemerintah (PP)";
+            document.getElementById("form-title").value = "";
+            document.getElementById("form-agency").value = "";
+            document.getElementById("form-pic").value = "";
+            document.getElementById("form-incoming-letter").value = "";
+            document.getElementById("form-stage").value = "1";
+            document.getElementById("form-notes").value = "";
+            tempFormFiles = [];
+            renderFormInitialFiles();
+            openModal("modal-form");
+        }
+
+        function openEditModal(id) {
+            const item = requests.find(r => r.id === id);
+            if (!item) return;
+            document.getElementById("modal-form-title").textContent = "Edit Informasi Permohonan";
+            document.getElementById("form-id").value = item.id;
+            document.getElementById("form-date").value = item.dateReceived;
+            document.getElementById("form-type").value = item.regulationType;
+            document.getElementById("form-title").value = item.regulationTitle;
+            document.getElementById("form-agency").value = item.agency;
+            document.getElementById("form-pic").value = item.pic;
+            document.getElementById("form-incoming-letter").value = item.incomingLetter || "";
+            document.getElementById("form-stage").value = String(item.currentStage);
+            document.getElementById("form-notes").value = item.notes || "";
+            tempFormFiles = [...(item.stageFiles?.[item.currentStage] || [])];
+            renderFormInitialFiles();
+            openModal("modal-form");
+        }
+
+        async function handleFormSubmit(event) {
+            event.preventDefault();
+            const id = document.getElementById("form-id").value;
+            const dateReceived = document.getElementById("form-date").value;
+            const regulationType = document.getElementById("form-type").value;
+            const regulationTitle = document.getElementById("form-title").value.trim();
+            const agency = document.getElementById("form-agency").value.trim();
+            const pic = document.getElementById("form-pic").value.trim();
+            const incomingLetter = document.getElementById("form-incoming-letter").value.trim();
+            const stage = parseInt(document.getElementById("form-stage").value, 10);
+            const notes = document.getElementById("form-notes").value.trim();
+
+            if (id) {
+                const idx = requests.findIndex(r => r.id === id);
+                if (idx !== -1) {
+                    const existing = requests[idx];
+                    existing.dateReceived = dateReceived;
+                    existing.regulationType = regulationType;
+                    existing.regulationTitle = regulationTitle;
+                    existing.agency = agency;
+                    existing.pic = pic;
+                    existing.incomingLetter = incomingLetter;
+                    existing.currentStage = stage;
+                    existing.notes = notes;
+                    if (!existing.stageFiles) existing.stageFiles = {};
+                    existing.stageFiles[stage] = [...tempFormFiles];
+                    if (!existing.history[stage]) existing.history[stage] = { date: getTodayISO(), note: "Status diperbarui melalui form edit" };
+                    await upsertRequestToDB(existing);
+                    showToast("Data permohonan berhasil diperbarui di server.", "success");
+                }
+            } else {
+                const newId = "REQ-" + Date.now();
+                const history = {};
+                for (let s = 1; s <= stage; s++) {
+                    history[s] = { date: dateReceived, note: s === stage ? "Tahap awal pencatatan permohonan" : "Tahapan telah dilalui" };
+                }
+                const stageFiles = tempFormFiles.length > 0 ? { [stage]: [...tempFormFiles] } : {};
+                const newItem = {
+                    id: newId, dateReceived, regulationType, regulationTitle, agency, incomingLetter, pic,
+                    currentStage: stage, notes, history, stageFiles,
+                    docs: { stage6Paraf: { number: "", file: "" }, stage7Pengajuan: { number: "", file: "" }, stage8HasilResmi: { number: "", file: "" } }
+                };
+                await upsertRequestToDB(newItem);
+                requests.unshift(newItem);
+                showToast("Permohonan baru berhasil disimpan ke database.", "success");
+            }
+
+            tempFormFiles = [];
+            refreshAll();
+            closeModal("modal-form");
+        }
+
+        // =========================================================================
+        // 6. MODAL DETAIL TIMELINE & UPDATE PROGRES
+        // =========================================================================
+        function openDetailModal(id) {
+            const item = requests.find(r => r.id === id);
+            if (!item) return;
+            activeDetailId = id;
+
+            document.getElementById("detail-badge-type").textContent = item.regulationType;
+            document.getElementById("detail-badge-date").innerHTML = `<i class="fa-regular fa-calendar mr-1"></i>Masuk: ${formatDateIndo(item.dateReceived)} ${item.incomingLetter ? `(${escapeHTML(item.incomingLetter)})` : ""}`;
+            document.getElementById("detail-title").textContent = item.regulationTitle;
+            document.getElementById("detail-agency-pic").textContent = `${item.agency} • PIC: ${item.pic}`;
+
+            document.getElementById("update-id").value = item.id;
+            document.getElementById("update-stage-select").value = String(item.currentStage);
+            document.getElementById("update-stage-date").value = item.history?.[item.currentStage]?.date || getTodayISO();
+            document.getElementById("update-stage-note").value = item.history?.[item.currentStage]?.note || "";
+
+            const d6 = item.docs?.stage6Paraf || { number: "", file: "" };
+            const d7 = item.docs?.stage7Pengajuan || { number: "", file: "" };
+            const d8 = item.docs?.stage8HasilResmi || { number: "", file: "" };
+
+            document.getElementById("doc6-number").value = d6.number || "";
+            document.getElementById("doc6-file").value = d6.file || "";
+            document.getElementById("doc7-number").value = d7.number || "";
+            document.getElementById("doc7-file").value = d7.file || "";
+            document.getElementById("doc8-number").value = d8.number || "";
+            document.getElementById("doc8-file").value = d8.file || "";
+
+            updateDocStatusBadges(d6, d7, d8);
+            renderDetailStepper(item);
+            renderAllStagesFileUploads(item);
+            highlightRelevantDocBox();
+
+            document.getElementById("btn-next-stage").classList.toggle("hidden", item.currentStage >= 8);
+            openModal("modal-detail");
+        }
+
+        function renderAllStagesFileUploads(item) {
+            const container = document.getElementById("detail-all-stages-files");
+            if (!item.stageFiles) item.stageFiles = {};
+            document.getElementById("detail-total-files-badge").textContent = `${countAllRequestFiles(item)} File Tersimpan`;
+
+            container.innerHTML = STAGES.map(st => {
+                const files = item.stageFiles[st.id] || [];
+                const canUpload = files.length < 2;
+                const isActive = st.id === item.currentStage;
+                return `
+                    <div class="p-2.5 rounded-lg border ${isActive ? "border-blue-300 bg-blue-50/50" : "border-slate-200 bg-white"} space-y-1.5">
+                        <div class="flex items-center justify-between gap-1">
+                            <span class="text-[11px] font-bold text-slate-800 truncate">${st.id}. ${escapeHTML(st.shortName)}</span>
+                            <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${files.length > 0 ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-500"} shrink-0">${files.length}/2</span>
+                        </div>
+                        <div class="space-y-1">${files.map((f, fIdx) => getFileBadgeHtml(f, `deleteStageAttachedFile('${item.id}', ${st.id}, ${fIdx})`)).join("")}</div>
+                        ${canUpload ? `<div><label class="cursor-pointer inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-blue-100 text-gov-navy rounded border border-slate-300 transition"><i class="fa-solid fa-plus"></i><span>Unggah .docx / .pdf</span><input type="file" accept=".pdf,.doc,.docx" multiple class="hidden" onchange="handleStageFileUpload(this, '${item.id}', ${st.id})"></label></div>` : ""}
+                    </div>
+                `;
+            }).join("");
+        }
+
+        async function handleStageFileUpload(inputEl, reqId, stageNum) {
+            const item = requests.find(r => r.id === reqId);
+            if (!item) return;
+            if (!item.stageFiles) item.stageFiles = {};
+            if (!Array.isArray(item.stageFiles[stageNum])) item.stageFiles[stageNum] = [];
+
+            for (const file of Array.from(inputEl.files || [])) {
+                if (item.stageFiles[stageNum].length >= 2) { showToast(`Tahap ${stageNum} maksimal 2 file.`, "error"); break; }
+                if (!isValidWordOrPdf(file)) { showToast(`Format "${file.name}" ditolak.`, "error"); continue; }
+                const fileId = `FILE-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                try {
+                    showToast(`Mengunggah "${file.name}"...`, "info");
+                    const uploaded = await uploadFileToSupabase(file, fileId);
+                    item.stageFiles[stageNum].push(uploaded);
+                } catch (e) {
+                    showToast(`Gagal mengunggah "${file.name}".`, "error");
+                }
+            }
+            inputEl.value = "";
+            await upsertRequestToDB(item);
+            refreshAll();
+            renderDetailStepper(item);
+            renderAllStagesFileUploads(item);
+            showToast(`Berkas Tahap ${stageNum} berhasil diunggah.`, "success");
+        }
+
+        async function deleteStageAttachedFile(reqId, stageNum, fileIndex) {
+            const item = requests.find(r => r.id === reqId);
+            if (!item || !item.stageFiles || !Array.isArray(item.stageFiles[stageNum])) return;
+            const target = item.stageFiles[stageNum][fileIndex];
+            if (target) {
+                await deleteFileFromSupabase(target);
+                item.stageFiles[stageNum].splice(fileIndex, 1);
+                await upsertRequestToDB(item);
+                refreshAll();
+                renderDetailStepper(item);
+                renderAllStagesFileUploads(item);
+                showToast("Berkas berhasil dihapus.", "info");
+            }
+        }
+
+        function updateDocStatusBadges(d6, d7, d8) {
+            const setBadge = (elId, hasData) => {
+                const el = document.getElementById(elId);
+                el.textContent = hasData ? "Tercatat" : "Belum Ada";
+                el.className = hasData ? "text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800" : "text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-600";
+            };
+            setBadge("badge-doc-6", Boolean(d6.number || d6.file));
+            setBadge("badge-doc-7", Boolean(d7.number || d7.file));
+            setBadge("badge-doc-8", Boolean(d8.number || d8.file));
+        }
+
+        function highlightRelevantDocBox() {
+            const selectedStage = parseInt(document.getElementById("update-stage-select").value, 10);
+            [6, 7, 8].forEach(num => {
+                const box = document.getElementById(`doc-box-${num}`);
+                if (selectedStage === num) {
+                    box.classList.add("ring-2", "ring-amber-400", "bg-amber-50/40", "border-amber-300");
+                    box.classList.remove("bg-slate-50/50", "border-slate-200");
+                } else {
+                    box.classList.remove("ring-2", "ring-amber-400", "bg-amber-50/40", "border-amber-300");
+                    box.classList.add("bg-slate-50/50", "border-slate-200");
+                }
+            });
+        }
+
+        function renderDetailStepper(item) {
+            const percent = Math.round((item.currentStage / 8) * 100);
+            document.getElementById("detail-progress-pill").textContent = `Tahap ${item.currentStage} dari 8 (${percent}%)`;
+            document.getElementById("detail-progress-bar").style.width = `${percent}%`;
+
+            document.getElementById("detail-stepper").innerHTML = STAGES.map((st, index) => {
+                const isDone = st.id < item.currentStage || (st.id === 8 && item.currentStage === 8);
+                const isCurrent = st.id === item.currentStage && item.currentStage < 8;
+                const hist = item.history?.[st.id];
+                const stFiles = item.stageFiles?.[st.id] || [];
+                let circleClass = isDone ? "bg-emerald-600 border-2 border-emerald-600 text-white" : isCurrent ? "bg-amber-500 border-2 border-amber-500 text-white ring-4 ring-amber-100" : "bg-white border-2 border-slate-300 text-slate-400";
+                let titleClass = isDone ? "text-slate-900 font-semibold" : isCurrent ? "text-gov-navy font-bold" : "text-slate-500 font-medium";
+                let lineClass = isDone ? "bg-emerald-500" : "bg-slate-200";
+
+                const stageFilesHtml = stFiles.length > 0 ? `<div class="mt-1.5 space-y-1">${stFiles.map(f => getFileBadgeHtml(f, "")).join("")}</div>` : "";
+                return `
+                    <div class="relative flex gap-3.5 pb-4 last:pb-0">
+                        ${index < STAGES.length - 1 ? `<div class="absolute left-3.5 top-7 bottom-0 w-0.5 ${lineClass}"></div>` : ""}
+                        <div class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 z-10 ${circleClass}">${isDone ? '<i class="fa-solid fa-check"></i>' : st.id}</div>
+                        <div class="flex-1 pt-0.5 min-w-0">
+                            <div class="flex flex-wrap items-center justify-between gap-1">
+                                <p class="text-xs ${titleClass}">${escapeHTML(st.name)}</p>
+                                ${hist?.date ? `<span class="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-200/70 text-slate-700">${formatDateIndo(hist.date)}</span>` : ""}
+                            </div>
+                            ${hist?.note ? `<p class="text-[11px] text-slate-500 mt-0.5">${escapeHTML(hist.note)}</p>` : ""}
+                            ${stageFilesHtml}
+                        </div>
+                    </div>
+                `;
+            }).join("");
+        }
+
+        function advanceOneStage() {
+            const select = document.getElementById("update-stage-select");
+            const current = parseInt(select.value, 10);
+            if (current < 8) {
+                select.value = String(current + 1);
+                document.getElementById("update-stage-date").value = getTodayISO();
+                document.getElementById("update-stage-note").value = `Lanjut ke ${STAGES[current].shortName}`;
+                highlightRelevantDocBox();
+                showToast(`Tahapan dinaikkan ke Tahap ${current + 1}. Klik "Simpan Pembaruan" untuk menyimpan.`, "info");
+            }
+        }
+
+        async function handleStageUpdate(event) {
+            event.preventDefault();
+            const id = document.getElementById("update-id").value;
+            const item = requests.find(r => r.id === id);
+            if (!item) return;
+
+            const newStage = parseInt(document.getElementById("update-stage-select").value, 10);
+            const stageDate = document.getElementById("update-stage-date").value || getTodayISO();
+            const stageNote = document.getElementById("update-stage-note").value.trim();
+
+            item.currentStage = newStage;
+            if (!item.history) item.history = {};
+            item.history[newStage] = { date: stageDate, note: stageNote || `Status diperbarui ke ${STAGES[newStage - 1].shortName}` };
+            for (let s = 1; s < newStage; s++) {
+                if (!item.history[s]) item.history[s] = { date: item.dateReceived, note: "Tahapan telah diselesaikan" };
+            }
+
+            item.docs = {
+                stage6Paraf: { number: document.getElementById("doc6-number").value.trim(), file: document.getElementById("doc6-file").value.trim() },
+                stage7Pengajuan: { number: document.getElementById("doc7-number").value.trim(), file: document.getElementById("doc7-file").value.trim() },
+                stage8HasilResmi: { number: document.getElementById("doc8-number").value.trim(), file: document.getElementById("doc8-file").value.trim() }
+            };
+
+            await upsertRequestToDB(item);
+            refreshAll();
+            openDetailModal(id);
+            showToast("Progres tahapan & surat resmi berhasil disimpan ke database.", "success");
+        }
+
+        // =========================================================================
+        // 7. HAPUS DATA & EKSPOR PDF MONITORING
+        // =========================================================================
+        async function purgeRequestFiles(item) {
+            if (!item || !item.stageFiles) return;
+            for (let s = 1; s <= 8; s++) {
+                for (const f of (item.stageFiles[s] || [])) await deleteFileFromSupabase(f);
+            }
+        }
+
+        function confirmDelete(id) {
+            const item = requests.find(r => r.id === id);
+            if (!item) return;
+            document.getElementById("confirm-title").textContent = "Hapus Data Permohonan?";
+            document.getElementById("confirm-message").textContent = `Anda akan menghapus permohonan "${item.regulationTitle}" secara permanen.`;
+            const actionBtn = document.getElementById("confirm-action-btn");
+            actionBtn.textContent = "Ya, Hapus Data";
+            actionBtn.onclick = async () => {
+                await purgeRequestFiles(item);
+                await supabaseClient.from("requests").delete().eq("id", id);
+                requests = requests.filter(r => r.id !== id);
+                refreshAll();
+                closeModal("modal-confirm");
+                showToast("Permohonan berhasil dihapus.", "success");
+            };
+            openModal("modal-confirm");
+        }
+
+        function openConfirmClearAllModal() {
+            if (requests.length === 0) { showToast("Daftar permohonan sudah kosong.", "info"); return; }
+            document.getElementById("confirm-title").textContent = "Hapus Seluruh Data Permohonan?";
+            document.getElementById("confirm-message").textContent = `Anda akan menghapus semua (${requests.length}) data permohonan dari database.`;
+            const actionBtn = document.getElementById("confirm-action-btn");
+            actionBtn.textContent = "Ya, Kosongkan Semua";
+            actionBtn.onclick = async () => {
+                for (const reqItem of requests) await purgeRequestFiles(reqItem);
+                await supabaseClient.from("requests").delete().neq("id", "");
+                requests = [];
+                resetFilters();
+                refreshAll();
+                closeModal("modal-confirm");
+                showToast("Seluruh data permohonan berhasil dihapus.", "success");
+            };
+            openModal("modal-confirm");
+        }
+
+        function exportMonitoringPDF() {
+            const dataToExport = getFilteredRequests();
+            if (dataToExport.length === 0) { showToast("Tidak ada data untuk diekspor.", "error"); return; }
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const pageHeight = doc.internal.pageSize.getHeight();
+
+            doc.setFillColor(30, 58, 138);
+            doc.rect(14, 12, pageWidth - 28, 22, "F");
+            doc.setTextColor(255, 255, 255);
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(11);
+            doc.text("DIREKTORAT JENDERAL PERATURAN PERUNDANG-UNDANGAN", pageWidth / 2, 19.5, { align: "center" });
+            doc.setFontSize(13);
+            doc.text("LAPORAN MONITORING PERMOHONAN PENERJEMAHAN PERATURAN", pageWidth / 2, 26.5, { align: "center" });
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8.5);
+            doc.text(`Dicetak pada: ${formatTanggalDenganHari(getTodayISO())}   |   Total Data: ${dataToExport.length} Permohonan`, pageWidth / 2, 31.5, { align: "center" });
+
+            const tableBody = dataToExport.map((item, idx) => {
+                const st = STAGES.find(s => s.id === item.currentStage) || STAGES[0];
+                const pct = Math.round((item.currentStage / 8) * 100);
+                const lastDate = item.history?.[item.currentStage]?.date || item.dateReceived;
+                return [
+                    idx + 1,
+                    `${formatDateIndo(item.dateReceived)}${item.incomingLetter ? `\nNo: ${item.incomingLetter}` : ""}`,
+                    `[${item.regulationType}]\n${item.regulationTitle}\nPIC: ${item.pic}`,
+                    item.agency,
+                    `Tahap ${item.currentStage}/8 (${pct}%)\n${st.name}\nUpdate: ${formatDateIndo(lastDate)}`,
+                    `Berkas: ${countAllRequestFiles(item)} file`
+                ];
+            });
+
+            doc.autoTable({
+                startY: 40,
+                head: [["No", "Tgl Masuk & No. Surat", "Nama Peraturan & PIC", "Instansi Pemohon", "Tahapan Proses", "Keterangan"]],
+                body: tableBody,
+                theme: "grid",
+                styles: { font: "helvetica", fontSize: 8, cellPadding: 2.8 },
+                headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], halign: "center" }
+            });
+
+            doc.save(`Laporan_Monitoring_Penerjemahan_DitjenPP_${getTodayISO()}.pdf`);
+            showToast("Laporan PDF berhasil diunduh.", "success");
+        }
+
+        // =========================================================================
+        // 8. MODUL RENCANA KINERJA HARIAN (SUPABASE)
+        // =========================================================================
+        function getFilteredKinerja() {
+            const search = document.getElementById("kinerja-filter-search").value.trim().toLowerCase();
+            const startDate = document.getElementById("kinerja-filter-start").value;
+            const endDate = document.getElementById("kinerja-filter-end").value;
+            const statusFilter = document.getElementById("kinerja-filter-status").value;
+
+            return kinerjaList.filter(item => {
+                const normalizedStatus = normalizeRapatStatus(item.status);
+                if (search) {
+                    const hay = `${item.activity} ${item.output} ${normalizedStatus} ${item.notes || ""} ${item.linkedRegTitle || ""}`.toLowerCase();
+                    if (!hay.includes(search)) return false;
+                }
+                if (startDate && item.date < startDate) return false;
+                if (endDate && item.date > endDate) return false;
+                if (statusFilter !== "ALL") {
+                    if (statusFilter === "GROUP_RAPAT") {
+                        if (normalizedStatus === "Belum Rapat Pembahasan" || normalizedStatus === "Selesai Pembahasan") return false;
+                    } else if (normalizedStatus !== statusFilter) return false;
+                }
+                return true;
+            }).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+        }
+
+        function updateKinerjaKPIs() {
+            const total = kinerjaList.length;
+            const belumRapat = kinerjaList.filter(k => normalizeRapatStatus(k.status) === "Belum Rapat Pembahasan").length;
+            const selesaiPembahasan = kinerjaList.filter(k => normalizeRapatStatus(k.status) === "Selesai Pembahasan").length;
+            document.getElementById("kpi-kinerja-total").textContent = total;
+            document.getElementById("kpi-kinerja-rencana").textContent = belumRapat;
+            document.getElementById("kpi-kinerja-proses").textContent = total - belumRapat - selesaiPembahasan;
+            document.getElementById("kpi-kinerja-selesai").textContent = selesaiPembahasan;
+            document.getElementById("tab-badge-kinerja").textContent = total;
+        }
+
+        function renderKinerjaTable() {
+            const filtered = getFilteredKinerja();
+            const tbody = document.getElementById("kinerja-table-body");
+            const emptyState = document.getElementById("kinerja-empty-state");
+            document.getElementById("kinerja-showing-count").textContent = filtered.length;
+            document.getElementById("kinerja-total-count").textContent = kinerjaList.length;
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = "";
+                emptyState.classList.remove("hidden");
+                return;
+            }
+            emptyState.classList.add("hidden");
+
+            tbody.innerHTML = filtered.map((item, idx) => {
+                const statusLabel = normalizeRapatStatus(item.status);
+                const statusBadge = statusLabel === "Selesai Pembahasan" ? "bg-emerald-100 text-emerald-800 border-emerald-300" : statusLabel.startsWith("Rapat Pembahasan") ? "bg-indigo-100 text-indigo-800 border-indigo-300" : "bg-slate-100 text-slate-700 border-slate-300";
+                const kFiles = Array.isArray(item.files) ? item.files : [];
+                const filesHtml = kFiles.length > 0 ? `<div class="space-y-1">${kFiles.map(f => getFileBadgeHtml(f, "")).join("")}</div>` : `<span class="text-slate-400 italic text-xs">Tidak ada berkas</span>`;
+
+                return `
+                    <tr class="hover:bg-blue-50/40 transition">
+                        <td class="py-3.5 px-4 text-center font-semibold text-slate-500 align-top">${idx + 1}</td>
+                        <td class="py-3.5 px-4 align-top">
+                            <div class="font-semibold text-slate-800 text-xs leading-snug">${escapeHTML(formatTanggalDenganHari(item.date))}</div>
+                            ${item.time ? `<div class="text-[11px] text-slate-500 mt-0.5"><i class="fa-regular fa-clock mr-1"></i>${escapeHTML(item.time)}</div>` : ""}
+                        </td>
+                        <td class="py-3.5 px-4 align-top">
+                            ${item.linkedRegTitle ? `<div class="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-gov-navy border border-blue-200 mb-1"><i class="fa-solid fa-link"></i><span class="truncate max-w-[260px]">${escapeHTML(item.linkedRegTitle)}</span></div>` : ""}
+                            <div class="font-medium text-slate-900 text-xs sm:text-sm leading-snug">${escapeHTML(item.activity)}</div>
+                        </td>
+                        <td class="py-3.5 px-4 align-top"><span class="inline-block text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">${escapeHTML(item.output)}</span></td>
+                        <td class="py-3.5 px-4 align-top"><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${statusBadge}"><span>${escapeHTML(statusLabel)}</span></span></td>
+                        <td class="py-3.5 px-4 align-top">${filesHtml}</td>
+                        <td class="py-3.5 px-4 align-top text-xs text-slate-600">${item.notes ? escapeHTML(item.notes) : '<span class="text-slate-400 italic">-</span>'}</td>
+                        <td class="py-3.5 px-4 align-top text-center">
+                            <div class="flex items-center justify-center gap-1.5">
+                                ${statusLabel !== "Selesai Pembahasan" ? `
+                                <button onclick="advanceKinerjaRapat('${item.id}')" class="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition" title="Lanjut Tahap Rapat"><i class="fa-solid fa-forward-step"></i></button>
+                                <button onclick="markKinerjaDone('${item.id}')" class="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition" title="Tandai Selesai"><i class="fa-solid fa-check"></i></button>` : ""}
+                                <button onclick="openEditKinerjaModal('${item.id}')" class="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-700 transition"><i class="fa-solid fa-pen"></i></button>
+                                <button onclick="confirmDeleteKinerja('${item.id}')" class="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-slate-600 hover:text-red-600 transition"><i class="fa-solid fa-trash-can"></i></button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join("");
+        }
+
+        function refreshKinerjaAll() { updateKinerjaKPIs(); renderKinerjaTable(); }
+        function resetKinerjaFilters() {
+            document.getElementById("kinerja-filter-search").value = "";
+            document.getElementById("kinerja-filter-start").value = "";
+            document.getElementById("kinerja-filter-end").value = "";
+            document.getElementById("kinerja-filter-status").value = "ALL";
+            renderKinerjaTable();
+        }
+
+        function populateLinkedRegulationOptions(selectedId = "") {
+            const select = document.getElementById("kinerja-linked-reg");
+            select.innerHTML = `<option value="">-- Input Manual / Tidak Terkait Peraturan Tertentu --</option>` + requests.map(r => `<option value="${r.id}">${escapeHTML(r.regulationType)} - ${escapeHTML(r.regulationTitle)}</option>`).join("");
+            select.value = selectedId;
+        }
+
+        function applyLinkedRegulation() {
+            const regId = document.getElementById("kinerja-linked-reg").value;
+            const reg = requests.find(r => r.id === regId);
+            const activityBox = document.getElementById("kinerja-activity");
+            if (reg && !activityBox.value.trim()) {
+                const st = STAGES.find(s => s.id === reg.currentStage);
+                activityBox.value = `Melaksanakan tahapan "${st ? st.name : "penerjemahan"}" untuk ${reg.regulationTitle} (${reg.agency})`;
+            }
+        }
+
+        function renderKinerjaModalFiles() {
+            const listEl = document.getElementById("kinerja-modal-files-list");
+            document.getElementById("kinerja-files-counter").textContent = `${tempKinerjaFiles.length}/2 File`;
+            document.getElementById("kinerja-modal-upload-wrap").classList.toggle("hidden", tempKinerjaFiles.length >= 2);
+            listEl.innerHTML = tempKinerjaFiles.length === 0
+                ? `<p class="text-[11px] text-slate-400 italic">Belum ada file bukti/hasil kinerja diunggah.</p>`
+                : tempKinerjaFiles.map((f, idx) => getFileBadgeHtml(f, `removeKinerjaModalFile(${idx})`)).join("");
+        }
+
+        async function handleKinerjaFileUpload(inputEl) {
+            for (const file of Array.from(inputEl.files || [])) {
+                if (tempKinerjaFiles.length >= 2) { showToast("Maksimal 2 file per kegiatan.", "error"); break; }
+                if (!isValidWordOrPdf(file)) { showToast(`Format "${file.name}" ditolak.`, "error"); continue; }
+                const fileId = `FILE-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                try {
+                    showToast(`Mengunggah "${file.name}"...`, "info");
+                    const uploaded = await uploadFileToSupabase(file, fileId);
+                    tempKinerjaFiles.push(uploaded);
+                } catch (e) {
+                    showToast(`Gagal mengunggah "${file.name}".`, "error");
+                }
+            }
+            inputEl.value = "";
+            renderKinerjaModalFiles();
+        }
+
+        async function removeKinerjaModalFile(index) {
+            const target = tempKinerjaFiles[index];
+            if (target) {
+                await deleteFileFromSupabase(target);
+                tempKinerjaFiles.splice(index, 1);
+                renderKinerjaModalFiles();
+            }
+        }
+
+        function openAddKinerjaModal() {
+            document.getElementById("modal-kinerja-title").textContent = "Tambah Rencana Kinerja Harian";
+            document.getElementById("kinerja-id").value = "";
+            document.getElementById("kinerja-date").value = getTodayISO();
+            document.getElementById("kinerja-time").value = "";
+            populateLinkedRegulationOptions("");
+            document.getElementById("kinerja-activity").value = "";
+            document.getElementById("kinerja-output").value = "";
+            document.getElementById("kinerja-status").value = "Belum Rapat Pembahasan";
+            document.getElementById("kinerja-notes").value = "";
+            tempKinerjaFiles = [];
+            renderKinerjaModalFiles();
+            openModal("modal-kinerja-form");
+        }
+
+        function openEditKinerjaModal(id) {
+            const item = kinerjaList.find(k => k.id === id);
+            if (!item) return;
+            document.getElementById("modal-kinerja-title").textContent = "Edit Rencana Kinerja Harian";
+            document.getElementById("kinerja-id").value = item.id;
+            document.getElementById("kinerja-date").value = item.date;
+            document.getElementById("kinerja-time").value = item.time || "";
+            populateLinkedRegulationOptions(item.linkedRegId || "");
+            document.getElementById("kinerja-activity").value = item.activity;
+            document.getElementById("kinerja-output").value = item.output;
+            document.getElementById("kinerja-status").value = normalizeRapatStatus(item.status);
+            document.getElementById("kinerja-notes").value = item.notes || "";
+            tempKinerjaFiles = Array.isArray(item.files) ? [...item.files] : [];
+            renderKinerjaModalFiles();
+            openModal("modal-kinerja-form");
+        }
+
+        async function handleKinerjaSubmit(event) {
+            event.preventDefault();
+            const id = document.getElementById("kinerja-id").value;
+            const date = document.getElementById("kinerja-date").value;
+            const time = document.getElementById("kinerja-time").value.trim();
+            const linkedRegId = document.getElementById("kinerja-linked-reg").value;
+            const linkedReg = linkedRegId ? requests.find(r => r.id === linkedRegId) : null;
+            const linkedRegTitle = linkedReg ? linkedReg.regulationTitle : "";
+            const activity = document.getElementById("kinerja-activity").value.trim();
+            const output = document.getElementById("kinerja-output").value.trim();
+            const status = normalizeRapatStatus(document.getElementById("kinerja-status").value);
+            const notes = document.getElementById("kinerja-notes").value.trim();
+
+            if (id) {
+                const idx = kinerjaList.findIndex(k => k.id === id);
+                if (idx !== -1) {
+                    kinerjaList[idx] = { ...kinerjaList[idx], date, time, linkedRegId, linkedRegTitle, activity, output, status, notes, files: [...tempKinerjaFiles] };
+                    await upsertKinerjaToDB(kinerjaList[idx]);
+                    showToast("Rencana kinerja diperbarui.", "success");
+                }
+            } else {
+                const newItem = { id: "KIN-" + Date.now(), date, time, linkedRegId, linkedRegTitle, activity, output, status, notes, files: [...tempKinerjaFiles] };
+                await upsertKinerjaToDB(newItem);
+                kinerjaList.unshift(newItem);
+                showToast("Rencana kinerja ditambahkan.", "success");
+            }
+            tempKinerjaFiles = [];
+            refreshKinerjaAll();
+            closeModal("modal-kinerja-form");
+        }
+
+        async function advanceKinerjaRapat(id) {
+            const item = kinerjaList.find(k => k.id === id);
+            if (!item) return;
+            const idx = RAPAT_PEMBAHASAN_STAGES.indexOf(normalizeRapatStatus(item.status));
+            if (idx !== -1 && idx < RAPAT_PEMBAHASAN_STAGES.length - 1) {
+                item.status = RAPAT_PEMBAHASAN_STAGES[idx + 1];
+                await upsertKinerjaToDB(item);
+                refreshKinerjaAll();
+                showToast(`Status diperbarui menjadi "${item.status}".`, "info");
+            }
+        }
+
+        async function markKinerjaDone(id) {
+            const item = kinerjaList.find(k => k.id === id);
+            if (!item) return;
+            item.status = "Selesai Pembahasan";
+            await upsertKinerjaToDB(item);
+            refreshKinerjaAll();
+            showToast("Kegiatan ditandai Selesai Pembahasan.", "success");
+        }
+
+        function confirmDeleteKinerja(id) {
+            const item = kinerjaList.find(k => k.id === id);
+            if (!item) return;
+            document.getElementById("confirm-title").textContent = "Hapus Rencana Kinerja?";
+            document.getElementById("confirm-message").textContent = `Hapus catatan "${item.activity}"?`;
+            const actionBtn = document.getElementById("confirm-action-btn");
+            actionBtn.textContent = "Ya, Hapus";
+            actionBtn.onclick = async () => {
+                for (const f of (item.files || [])) await deleteFileFromSupabase(f);
+                await supabaseClient.from("kinerja_list").delete().eq("id", id);
+                kinerjaList = kinerjaList.filter(k => k.id !== id);
+                refreshKinerjaAll();
+                closeModal("modal-confirm");
+                showToast("Rencana kinerja dihapus.", "success");
+            };
+            openModal("modal-confirm");
+        }
+
+        function openConfirmClearKinerjaModal() {
+            if (kinerjaList.length === 0) { showToast("Daftar kinerja sudah kosong.", "info"); return; }
+            document.getElementById("confirm-title").textContent = "Hapus Seluruh Data Kinerja Harian?";
+            document.getElementById("confirm-message").textContent = `Hapus semua (${kinerjaList.length}) data kinerja harian?`;
+            const actionBtn = document.getElementById("confirm-action-btn");
+            actionBtn.textContent = "Ya, Kosongkan Semua";
+            actionBtn.onclick = async () => {
+                for (const k of kinerjaList) {
+                    for (const f of (k.files || [])) await deleteFileFromSupabase(f);
+                }
+                await supabaseClient.from("kinerja_list").delete().neq("id", "");
+                kinerjaList = [];
+                refreshKinerjaAll();
+                closeModal("modal-confirm");
+                showToast("Seluruh data kinerja dihapus.", "success");
+            };
+            openModal("modal-confirm");
+        }
+
+        function exportKinerjaPDF() {
+            const dataToExport = getFilteredKinerja();
+            if (dataToExport.length === 0) { showToast("Tidak ada data untuk diekspor.", "error"); return; }
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+            const pageWidth = doc.internal.pageSize.getWidth();
+            const nama = (document.getElementById("profile-nama")?.value || "").trim() || "........................................";
+            const nip = (document.getElementById("profile-nip")?.value || "").trim() || "........................................";
+            const unit = (document.getElementById("profile-unit")?.value || "").trim() || "Direktorat Jenderal Peraturan Perundang-undangan";
+
+            doc.setFillColor(30, 58, 138);
+            doc.rect(14, 12, pageWidth - 28, 20, "F");
+            doc.setTextColor(255, 255, 255);
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(10);
+            doc.text(unit.toUpperCase(), pageWidth / 2, 19, { align: "center" });
+            doc.setFontSize(12);
+            doc.text("LAPORAN RENCANA & REALISASI KINERJA HARIAN", pageWidth / 2, 26.5, { align: "center" });
+
+            doc.autoTable({
+                startY: 38,
+                head: [["No", "Hari, Tanggal", "Uraian Kegiatan", "Target Output", "Rapat Pembahasan", "Keterangan"]],
+                body: dataToExport.map((item, idx) => [idx + 1, formatTanggalDenganHari(item.date), item.activity, item.output, normalizeRapatStatus(item.status), item.notes || "-"]),
+                theme: "grid",
+                styles: { font: "helvetica", fontSize: 8 },
+                headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255] }
+            });
+
+            doc.save(`Rencana_Kinerja_Harian_${getTodayISO()}.pdf`);
+            showToast("Laporan Kinerja Harian PDF berhasil diunduh.", "success");
+        }
+
+        // =========================================================================
+        // 9. TOAST NOTIFICATION & INISIALISASI APLIKASI
+        // =========================================================================
+        function showToast(message, type = "info") {
+            const container = document.getElementById("toast-container");
+            const toast = document.createElement("div");
+            const bgClass = type === "success" ? "bg-emerald-800 text-white" : type === "error" ? "bg-red-800 text-white" : "bg-slate-900 text-white";
+            const iconClass = type === "success" ? "fa-circle-check text-emerald-300" : type === "error" ? "fa-circle-exclamation text-red-300" : "fa-circle-info text-blue-400";
+            toast.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-xs font-medium transition-all duration-300 ${bgClass}`;
+            toast.innerHTML = `<i class="fa-solid ${iconClass} text-sm"></i><span>${escapeHTML(message)}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add("opacity-0", "translate-y-2");
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        window.addEventListener("DOMContentLoaded", async () => {
+            document.getElementById("header-current-date").textContent = formatTanggalDenganHari(getTodayISO());
+            showToast("Memuat data dari server...", "info");
+            await loadData();
+            refreshAll();
+            refreshKinerjaAll();
+        });
+    </script>
